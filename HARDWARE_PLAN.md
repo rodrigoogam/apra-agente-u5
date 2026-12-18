@@ -1,0 +1,98 @@
+# HARDWARE_PLAN · APRA en local (U5)
+
+> Borrador del paso 1. Los valores marcados **(estimado)** se reemplazan por mediciones en los pasos 2 y 3.
+> Perfil completo de la máquina: `python perfil_maquina.py` → `docs/perfil_maquina.json`.
+
+## 1. Afirmación de localidad
+
+**APRA es local-first y offline-capable.** La inferencia del modelo, la matriz de proveedores, los controles
+(tope, duplicados, separación de funciones), la aprobación humana, el registro de la OC y el log de auditoría
+corren en esta laptop. Dos servicios son opcionales y solo se usan si hay red y el guardia de salida los
+permite: el tipo de cambio en línea (Frankfurter) y la copia de la OC en Google Sheets (Zapier MCP).
+Sin red, APRA usa el último tipo de cambio guardado (con fecha y aviso) y deja la OC como `sheets: pendiente`.
+
+## 2. Máquina
+
+| Componente | Valor | ¿Lo usa OpenVINO? |
+|---|---|---|
+| CPU | Intel Core i7-11800H (11.ª gen, Tiger Lake-H) · 8 núcleos / 16 hilos · 2.30 GHz base · capacidades FP32, INT8 | `CPU` → **dispositivo principal** |
+| GPU 0 | Intel UHD Graphics (iGPU) · 6.3 GB compartidos con la RAM · FP16, INT8 | `GPU.0` → experimento de comparación |
+| GPU 1 | NVIDIA GeForce RTX 3050 Laptop (dGPU) · 4 GB · FP32, INT8 (sin FP16) | `GPU.1` **detectada vía OpenCL, pero no soportada** (el plugin GPU solo está soportado en GPU Intel) → descartada; prueba opcional como caso fallido |
+| NPU | No tiene (no es Core Ultra) | — |
+| RAM | 15.6 GB · 1.4 GB libres al perfilar (91 % en uso) | **Límite principal del diseño** |
+
+Perfil medido con OpenVINO 2026.5.1 (`docs/perfil_maquina.json`).
+
+## 3. Sistema actual (U4) y propuesto (U5)
+
+| Pieza | U4 | U5 | Local |
+|---|---|---|---|
+| Modelo | Gemini (nube) | Qwen3-4B INT4 en OVMS, `127.0.0.1` | ✅ |
+| Trazas | LangSmith (nube) | Log de auditoría JSONL local | ✅ |
+| Tipo de cambio | Frankfurter | Frankfurter si hay red; si no, último valor guardado | híbrido |
+| Registro OC | SQLite + Sheets | SQLite; Sheets opcional y diferido (`--sincronizar`) | ✅ / ❌ |
+| Datos, matriz, guardrails, aprobación | locales | sin cambios | ✅ |
+
+```mermaid
+flowchart LR
+    U[Supervisor en la terminal] --> FE[filtro_entrada G3]
+    FE --> AG[agente LangGraph]
+    AG -->|HTTP 127.0.0.1:8000| OVMS[OVMS · Qwen3-4B INT4 · CPU]
+    AG --> HL[herramientas locales: usuarios, política, cotizaciones, matriz]
+    AG --> TC[tipo de cambio]
+    TC -->|guardia de salida| FR[(Frankfurter · opcional)]
+    TC -.sin red.-> CACHE[(último TC guardado)]
+    AG --> RO[revisar_oc] --> AP[aprobación humana AP-3001] --> REG[registrar_oc · SQLite]
+    REG -->|guardia de salida| SH[(Google Sheets · opcional)]
+    AG --> LOG[(log de auditoría JSONL)]
+```
+
+## 4. Modelo, precisión y runtime
+
+- **Modelo:** Qwen3-4B (model card en Hugging Face). Es el más pequeño de la lista que la documentación de OVMS
+  marca como compatible con llamadas a herramientas (`--tool_parser hermes3`). APRA no le pide cálculos al
+  modelo (el código calcula), así que un modelo pequeño debería bastar. *Hipótesis a comprobar en el paso 5.*
+- **Precisión:** pesos INT4 (compresión NNCF vía `optimum-cli`). INT8 se descarta por memoria (≈ el doble).
+- **Runtime:** **OVMS** (servido) en lugar de OpenVINO GenAI incrustado: expone una API compatible con OpenAI,
+  así LangGraph solo cambia el cliente del modelo, y el puerto se puede auditar con `netstat`.
+  Escucha solo en `127.0.0.1`.
+- **Dispositivo:** CPU. La UHD Graphics se prueba como comparación de latencia.
+- **Modo de razonamiento de Qwen3:** se planea desactivarlo para bajar la latencia *(decisión del paso 3)*.
+
+## 5. Estimación de memoria
+
+Arquitectura de Qwen3-4B: 36 capas · 8 cabezas KV · 128 dimensiones por cabeza · pesos originales en BF16.
+
+| Concepto | Cálculo | GB |
+|---|---|---|
+| Pesos originales BF16 | 4.0 B parámetros × 2 bytes | ≈ 8.0 |
+| Pesos INT4 | ≈ 4.0 B × 0.5 bytes + capas que quedan en INT8 | ≈ 2.5 (estimado) |
+| Caché KV por token (FP16, peor caso) | 2 × 36 × 8 × 128 × 2 bytes = 144 KB | — |
+| Caché KV para 8,192 tokens | 144 KB × 8,192 | ≈ 1.2 → se reserva `cache_size` = 2 |
+| Runtime OVMS / OpenVINO | | ≈ 1.0 (estimado) |
+| Agente Python (LangGraph) | | ≈ 0.5 (estimado) |
+| **Total para correr** | | **≈ 6** |
+
+- **Disponible hoy:** 1.4 GB libres (91 % en uso, medido). **No cabe sin cerrar programas.** Antes de la demo hay que
+  liberar ≥ 7 GB y fijar el tamaño de la caché en OVMS (no dejar el valor por defecto).
+- **Conversión:** `optimum-cli` carga primero los pesos BF16 (~8 GB) más memoria de trabajo; es probable que
+  supere la RAM libre. Se intentará con todo cerrado.
+
+## 6. Plan si no cabe
+
+1. **Conversión en la nube, inferencia en local:** convertir en un entorno en la nube (p. ej. Colab) y bajar
+   solo el modelo INT4. No viaja ningún dato de APRA, solo pesos públicos, así que la afirmación local-first se mantiene.
+2. **Modelo ya convertido:** `OpenVINO/Qwen3-4B-int4-ov` y mostrar la conversión con Qwen3-1.7B.
+3. **Modelo más pequeño:** Qwen3-1.7B INT4 si la RAM libre no alcanza ni cerrando programas
+   (riesgo: peores llamadas a herramientas; se mide con los 15 casos).
+4. **Opción en la nube para inferencia:** el mismo OVMS en una VM con CPU Intel Xeon. APRA pasaría a **híbrido**
+   y los precios y proveedores saldrían de la máquina; solo se aceptaría con un contrato de tratamiento de datos.
+
+## 7. Mediciones pendientes
+
+| Medición | Paso |
+|---|---|
+| Tamaño del modelo antes/después de comprimir | 2 |
+| RAM pico de OVMS con el modelo cargado | 2 |
+| Latencia por respuesta y tokens/s (CPU vs UHD Graphics) | 3 |
+| Acierto en los 15 casos: Gemini vs Qwen3-4B INT4 | 5 |

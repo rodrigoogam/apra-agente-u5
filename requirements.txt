@@ -36,6 +36,8 @@ langgraph-sdk==0.4.17
 langsmith==0.17.0
 mcp==1.30.0
 meteorjson==3.13.0
+openvino==2026.5.1
+openvino-telemetry==2026.5.1
 ormsgpack==1.13.1
 packaging==26.4
 pluggy==1.7.0
