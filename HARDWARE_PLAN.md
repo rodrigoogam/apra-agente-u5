@@ -19,7 +19,7 @@ Sin red, APRA usa el último tipo de cambio guardado (con fecha y aviso) y deja 
 | GPU 0 | Intel UHD Graphics (iGPU) · 6.3 GB compartidos con la RAM · FP16, INT8 | `GPU.0` → experimento de comparación |
 | GPU 1 | NVIDIA GeForce RTX 3050 Laptop (dGPU) · 4 GB · FP32, INT8 (sin FP16) | `GPU.1` **detectada vía OpenCL, pero no soportada** (el plugin GPU solo está soportado en GPU Intel) → descartada; prueba opcional como caso fallido |
 | NPU | No tiene (no es Core Ultra) | — |
-| RAM | 15.6 GB · 1.4 GB libres al perfilar (91 % en uso) | **Límite principal del diseño** |
+| RAM | 15.6 GB · 4.7 GB libres tras reiniciar (70 % en uso); 1.4 GB libres en uso normal (91 %) | **Límite principal del diseño** |
 
 Perfil medido con OpenVINO 2026.5.1 (`docs/perfil_maquina.json`).
 
@@ -73,10 +73,24 @@ Arquitectura de Qwen3-4B: 36 capas · 8 cabezas KV · 128 dimensiones por cabeza
 | Agente Python (LangGraph) | | ≈ 0.5 (estimado) |
 | **Total para correr** | | **≈ 6** |
 
-- **Disponible hoy:** 1.4 GB libres (91 % en uso, medido). **No cabe sin cerrar programas.** Antes de la demo hay que
-  liberar ≥ 7 GB y fijar el tamaño de la caché en OVMS (no dejar el valor por defecto).
-- **Conversión:** `optimum-cli` carga primero los pesos BF16 (~8 GB) más memoria de trabajo; es probable que
-  supere la RAM libre. Se intentará con todo cerrado.
+- **Disponible (medido):** en uso normal 1.4 GB libres (91 %); tras reiniciar 4.7 GB libres (70 %). No alcanza todavía.
+- **Memoria recuperable para la demo** (medida por programa, sumando todos sus procesos):
+
+  | Programa | GB | Acción para la demo |
+  |---|---|---|
+  | VS Code (14 procesos) | 2.80 | Cerrar; la demo corre en Windows Terminal |
+  | Claude app (9) | 1.68 | Cerrar durante la grabación |
+  | Chrome (12) | 0.96 | Cerrar |
+  | Epic Games + overlay (6) | 0.55 | Cerrar y quitar del inicio |
+  | vmmem (WSL) | 0.39 | `wsl --shutdown` |
+  | Omen Command Center | 0.31 | Cerrar |
+  | **Total** | **≈ 6.7** | |
+
+  4.7 + 6.7 ≈ **11 GB libres** para la demo, contra los ≈ 6 GB que necesita APRA. **Qwen3-4B INT4 cabe**, con
+  margen para que Windows no comprima memoria a mitad de la demo. Se confirma midiendo el pico de OVMS en el paso 2.
+  La caché de OVMS se fija en 2 GB (no se deja el valor por defecto).
+- **Conversión:** `optimum-cli` carga primero los pesos BF16 (~8 GB) más memoria de trabajo. Con ~11 GB libres
+  en el mejor caso queda muy justo; se intenta una vez con todo cerrado y, si falla, se usa la opción 1 de la sección 6.
 
 ## 6. Plan si no cabe
 

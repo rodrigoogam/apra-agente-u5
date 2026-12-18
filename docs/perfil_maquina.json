@@ -1,13 +1,13 @@
 {
-  "fecha": "2026-12-18T17:35:30",
+  "fecha": "2026-12-18T17:52:25",
   "windows": {
     "sistema": "Windows 11 (10.0.26300)",
     "cpu": "11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz",
     "nucleos": 8,
     "hilos": 16,
     "ram_total_gb": 15.6,
-    "ram_libre_gb": 1.4,
-    "ram_uso_pct": 91,
+    "ram_libre_gb": 4.7,
+    "ram_uso_pct": 70,
     "gpus_windows": [
       {
         "nombre": "NVIDIA GeForce RTX 3050 Laptop GPU",
