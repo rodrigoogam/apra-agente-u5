@@ -1,0 +1,59 @@
+{
+  "fecha": "2026-12-18T17:35:30",
+  "windows": {
+    "sistema": "Windows 11 (10.0.26300)",
+    "cpu": "11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz",
+    "nucleos": 8,
+    "hilos": 16,
+    "ram_total_gb": 15.6,
+    "ram_libre_gb": 1.4,
+    "ram_uso_pct": 91,
+    "gpus_windows": [
+      {
+        "nombre": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "driver": "32.0.16.1091"
+      },
+      {
+        "nombre": "Intel(R) UHD Graphics",
+        "driver": "30.0.101.2079"
+      }
+    ]
+  },
+  "openvino": {
+    "version": "2026.5.1-23908-ab249a03430-releases/2026/5.1",
+    "dispositivos": {
+      "CPU": {
+        "nombre": "11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz",
+        "capacidades": [
+          "WINOGRAD",
+          "FP32",
+          "INT8",
+          "BIN",
+          "EXPORT_IMPORT"
+        ]
+      },
+      "GPU.0": {
+        "nombre": "Intel(R) UHD Graphics (iGPU)",
+        "capacidades": [
+          "FP32",
+          "BIN",
+          "FP16",
+          "INT8",
+          "GPU_USM_MEMORY",
+          "EXPORT_IMPORT"
+        ],
+        "memoria_gb": 6.3
+      },
+      "GPU.1": {
+        "nombre": "NVIDIA GeForce RTX 3050 Laptop GPU (dGPU)",
+        "capacidades": [
+          "FP32",
+          "BIN",
+          "INT8",
+          "EXPORT_IMPORT"
+        ],
+        "memoria_gb": 4.0
+      }
+    }
+  }
+}
