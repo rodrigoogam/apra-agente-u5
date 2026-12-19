@@ -30,6 +30,8 @@ Push-Location $limpia
 py -3.12 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -q -r requirements.txt
 & .\.venv\Scripts\python.exe -m pytest -q
+$env:PYTHONPATH = "src"
 & .\.venv\Scripts\python.exe -m apra.politica
+Remove-Item Env:PYTHONPATH
 Pop-Location
 Write-Host "`nPaquete verificado en carpeta limpia."
