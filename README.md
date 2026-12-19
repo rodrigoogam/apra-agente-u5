@@ -5,7 +5,7 @@
 > en Google Sheets son opcionales y pasan por la **guardia de salida**. 10 de 13 componentes locales
 > (ver [SOVEREIGNTY.md](SOVEREIGNTY.md)). Datos 100 % sintéticos.
 
-Documentos: [HARDWARE_PLAN.md](HARDWARE_PLAN.md) · [RISK_MATRIX.md](RISK_MATRIX.md) · [SOVEREIGNTY.md](SOVEREIGNTY.md) ·
+Documentos: [HARDWARE_PLAN.md](HARDWARE_PLAN.md) · [PRUEBAS.md](PRUEBAS.md) · [RISK_MATRIX.md](RISK_MATRIX.md) · [SOVEREIGNTY.md](SOVEREIGNTY.md) ·
 [politica/](politica/) · SBOM: `sbom.json` · hashes: `SHA256SUMS.txt`
 
 ## Requisitos
@@ -27,7 +27,7 @@ ovms --pull --source_model OpenVINO/Qwen3-4B-int4-ov --model_repository_path $HO
 
 ```powershell
 & "$HOME\ovms\setupvars.ps1"
-ovms --model_path $HOME\models\OpenVINO\Qwen3-4B-int4-ov --model_name qwen3-4b --task text_generation --tool_parser hermes3 --target_device CPU --cache_size 2 --rest_port 8000 --rest_bind_address 127.0.0.1
+ovms --model_path $HOME\models\OpenVINO\Qwen3-4B-int4-ov --model_name qwen3-4b --task text_generation --tool_parser hermes3 --target_device CPU --cache_size 2 --enable_prefix_caching true --rest_port 8000 --rest_bind_address 127.0.0.1
 ```
 
 ## 3. Instalar y arrancar APRA (terminal 2)

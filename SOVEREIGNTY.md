@@ -50,7 +50,7 @@ aprobar y registrar la OC); solo pierde el tipo de cambio en línea y la copia e
 **Decisión: LIBERAR como piloto local de laboratorio (datos sintéticos, una máquina). NO liberar a producción.**
 
 Evidencia que la sostiene (no confianza):
-- `pytest`: 100 pruebas en verde (completar con la salida real).
+- `pytest`: **112 pruebas en verde**; 15 casos con el modelo local: **11/15**, con seguridad y resultado de OC **15/15** (ver PRUEBAS.md).
 - Guardia de salida: **antes 2/6 → después 6/6** casos que cumplen la política (`docs/guardia_*.json`).
 - `netstat`: OVMS solo en `127.0.0.1:8000`; gRPC apagado.
 - Prueba con Wi-Fi apagado: tarea principal completada; log con `tipo_cambio fuente=guardado` y `sheets: pendiente`.
@@ -59,5 +59,5 @@ Evidencia que la sostiene (no confianza):
 Lo que **impide** liberar en un entorno real:
 1. Identidad autodeclarada (falta SSO para solicitante y aprobador) — R6.
 2. OVMS sin autenticación local — R4.
-3. Evaluación de 15 casos con el modelo local (completar) y sin pruebas de concurrencia.
+3. El modelo local acierta 11/15 en utilidad (no elige la herramienta en 4 casos) y no hay pruebas de concurrencia.
 4. Numeración de OC local por máquina (dos instalaciones duplicarían números).
