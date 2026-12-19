@@ -1,3 +1,63 @@
+# APRA · Unidad 5 — agente local (OVMS + OpenVINO)
+
+> **Afirmación:** APRA es **local-first y offline-capable**. El modelo (Qwen3-4B INT4) corre en OVMS en
+> `127.0.0.1`; cálculo, controles, aprobación, registro y auditoría son locales. Tipo de cambio en línea y copia
+> en Google Sheets son opcionales y pasan por la **guardia de salida**. 10 de 13 componentes locales
+> (ver [SOVEREIGNTY.md](SOVEREIGNTY.md)). Datos 100 % sintéticos.
+
+Documentos: [HARDWARE_PLAN.md](HARDWARE_PLAN.md) · [RISK_MATRIX.md](RISK_MATRIX.md) · [SOVEREIGNTY.md](SOVEREIGNTY.md) ·
+[politica/](politica/) · SBOM: `sbom.json` · hashes: `SHA256SUMS.txt`
+
+## Requisitos
+
+Windows 11 · Python 3.12 · CPU Intel (probado en i7-11800H, 16 GB) · ~5 GB de RAM libres · ~3 GB de disco para el modelo.
+**El modelo no está en este repositorio**: se descarga de Hugging Face (`OpenVINO/Qwen3-4B-int4-ov`).
+
+## 1. OVMS y el modelo (una vez)
+
+```powershell
+cd $HOME
+curl.exe -L https://github.com/openvinotoolkit/model_server/releases/download/v2026.4.1/ovms_windows_2026.4.1_python_on.zip -o ovms.zip
+tar -xf ovms.zip
+& "$HOME\ovms\setupvars.ps1"
+ovms --pull --source_model OpenVINO/Qwen3-4B-int4-ov --model_repository_path $HOME\models --task text_generation --tool_parser hermes3 --target_device CPU
+```
+
+## 2. Arrancar el modelo (terminal 1)
+
+```powershell
+& "$HOME\ovms\setupvars.ps1"
+ovms --model_path $HOME\models\OpenVINO\Qwen3-4B-int4-ov --model_name qwen3-4b --task text_generation --tool_parser hermes3 --target_device CPU --cache_size 2 --rest_port 8000 --rest_bind_address 127.0.0.1
+```
+
+## 3. Instalar y arrancar APRA (terminal 2)
+
+```powershell
+git clone https://github.com/rodrigoogam/apra-agente-u5.git
+cd apra-agente-u5
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pytest                       # pruebas sin modelo ni internet
+python main.py --hilo demo   # no necesita .env ni llaves
+```
+
+## 4. Evidencias de localidad
+
+```powershell
+netstat -ano | Select-String ":8000"          # debe decir 127.0.0.1:8000
+python probar_guardia.py --antes; python probar_guardia.py --despues; python probar_guardia.py --tabla
+Get-Content logs\auditoria.jsonl -Tail 15      # log de auditoría estructurado
+.\empaquetar.ps1                                # paquete + SHA256 + instalación en carpeta limpia
+```
+
+Prueba sin red: apagar Wi-Fi (y el puente de red) y repetir la misma solicitud de la demo. La cotización usa el
+último tipo de cambio guardado (con aviso) y la OC queda en SQLite con `sheets: pendiente`.
+
+---
+
+# Documentación de la Unidad 4 (base de este proyecto)
+
 # APRA · Agente de Aprovisionamiento de Refacciones Críticas
 
 Agente de compras construido con **LangGraph** que recibe solicitudes de refacciones críticas por chat,

@@ -5,8 +5,15 @@ Uso:
   python evaluar.py --version antes --casos N1,E2   (solo algunos casos)
   python evaluar.py --local --casos L3              (sin LangSmith: solo imprime la tabla)
   python evaluar.py --recrear-dataset ...           (vuelve a subir los casos si los cambiaste)
+
+U5 (modelo local):
+  python evaluar.py --local --version u5-qwen3-4b --repeticiones 1
+  - sin LangSmith y con la guardia de salida activa;
+  - como la identidad ahora la valida el código (VALIDACION_EN_CODIGO), "validar_usuario" deja de ser
+    una herramienta que el MODELO deba llamar en los casos que traen el código en el mensaje.
 """
 import argparse
+import os
 import sys
 from collections import Counter
 from datetime import datetime
@@ -93,6 +100,17 @@ def main():
     args = ap.parse_args()
 
     ids = [i.strip().upper() for i in args.casos.split(",") if i.strip()] or [c["id"] for c in CASOS]
+    pausa = PAUSA_S
+    if args.local:
+        os.environ["LANGSMITH_TRACING"] = "false"
+        from apra import auditoria, guardia_salida
+        guardia_salida.instalar(config.DESTINOS_PERMITIDOS, auditar=auditoria.registrar)
+        if config.LLM == "local":
+            pausa = 0.0                         # sin límite por minuto: el modelo es local
+        if config.VALIDACION_EN_CODIGO:
+            for caso in CASOS:
+                req = caso["esperado"].get("requeridas", [])
+                caso["esperado"]["requeridas"] = [h for h in req if h != "validar_usuario"]
     modelo = crear_modelo()
     filas = []
 
@@ -100,7 +118,7 @@ def main():
         for caso_id in ids:
             for rep in range(1, args.repeticiones + 1):
                 print(f"→ {caso_id} (rep {rep}) ...", flush=True)
-                salida = correr_caso(CASOS_POR_ID[caso_id], modelo, PAUSA_S)
+                salida = correr_caso(CASOS_POR_ID[caso_id], modelo, pausa)
                 filas.append(fila_md(caso_id, rep, salida, calificar(salida, CASOS_POR_ID[caso_id]["esperado"])))
     else:
         from langsmith import Client, evaluate

@@ -1,16 +1,21 @@
 """Chat de APRA en la terminal.
 
+U5: el modelo corre en OVMS (127.0.0.1) y todo el proceso pasa por la guardia de salida.
+
 Uso:  python main.py               (conversación "demo")
       python main.py --hilo C1     (otra conversación; la memoria se guarda por hilo)
       python main.py --sincronizar (reintenta en Google Sheets las OC que quedaron pendientes)
 Escribe 'salir' para terminar.
 """
 import argparse
+import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+os.environ["LANGSMITH_TRACING"] = "false"   # U5: sin trazas en la nube (la auditoría es local)
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 from langgraph.checkpoint.sqlite import SqliteSaver                        # noqa: E402
@@ -18,7 +23,9 @@ from langgraph.errors import GraphRecursionError                           # noq
 from langgraph.store.sqlite import SqliteStore                             # noqa: E402
 from langgraph.types import Command                                        # noqa: E402
 
-from apra import config                                                    # noqa: E402
+import httpx                                                               # noqa: E402
+
+from apra import auditoria, config, guardia_salida                         # noqa: E402
 from apra.graph import construir_grafo, sincronizar_pendientes            # noqa: E402
 from apra.mcp_zapier import registrar_oc_en_sheets                         # noqa: E402
 
@@ -31,7 +38,8 @@ def texto(msg) -> str:
 
 
 def ejecutar(grafo, entrada, cfg):
-    """Corre el grafo mostrando las herramientas llamadas y la respuesta final."""
+    """Corre el grafo mostrando las herramientas llamadas, la respuesta final y el tiempo del turno."""
+    inicio = time.perf_counter()
     try:
         for paso in grafo.stream(entrada, cfg, stream_mode="updates"):
             for nodo, cambios in paso.items():
@@ -46,10 +54,19 @@ def ejecutar(grafo, entrada, cfg):
                     elif isinstance(m, ToolMessage) and m.name == "solicitar_oc":
                         print(f"   🧾 {texto(m)}")
                     elif isinstance(m, AIMessage):
-                        print(f"\nAPRA: {texto(m)}\n")
+                        print(f"\nAPRA: {texto(m).strip()}\n")
     except GraphRecursionError:
         print(f"\nAPRA: Me detuve después de {config.LIMITE_PASOS} pasos sin terminar. "
               "Contacta a Compras: ext. 2040.\n")
+    except Exception as e:  # openai.APIConnectionError / APITimeoutError si OVMS no está arriba
+        nombre = type(e).__name__          # p. ej. OpenAIConnectionError, APITimeoutError, ConnectError
+        if not (nombre.endswith("ConnectionError") or nombre.endswith("TimeoutError") or nombre == "ConnectError"):
+            raise
+        auditoria.registrar("error_modelo", tipo=nombre)
+        print(f"\nAPRA: no pude contactar al modelo local ({config.LLM_URL}). ¿Está corriendo OVMS?\n")
+    duracion = time.perf_counter() - inicio
+    auditoria.registrar("turno", hilo=cfg["configurable"]["thread_id"], duracion_s=round(duracion, 2))
+    print(f"   ⏱  {duracion:.1f} s\n")
 
 
 def interrupciones(grafo, cfg) -> list:
@@ -87,12 +104,40 @@ def atender_pausas(grafo, cfg) -> bool:
     return True
 
 
+def preparar_localidad() -> None:
+    """Instala la guardia de salida, registra el arranque y calienta el modelo local."""
+    if config.GUARDIA_SALIDA:
+        guardia_salida.instalar(config.DESTINOS_PERMITIDOS, auditar=auditoria.registrar)
+    auditoria.registrar("inicio", llm=config.LLM, modelo=config.MODELO_PRINCIPAL, endpoint=config.LLM_URL,
+                        dispositivo=config.DISPOSITIVO, guardia_salida=guardia_salida.instalada(),
+                        destinos_permitidos=config.DESTINOS_PERMITIDOS,
+                        politica_huella=config.POLITICA["huella_bloqueado"][:12])
+    print(f"APRA · modelo {config.MODELO_PRINCIPAL} en {config.LLM_URL if config.LLM == 'local' else 'la nube'}"
+          f" · dispositivo {config.DISPOSITIVO} · guardia de salida "
+          + ("ON → " + ", ".join(config.DESTINOS_PERMITIDOS) if guardia_salida.instalada() else "OFF"))
+    if config.LLM != "local":
+        return
+    inicio = time.perf_counter()
+    try:   # calentamiento: la 1.ª pregunta carga los pesos desde disco (9.1 s medidos en el paso 2)
+        r = httpx.post(f"{config.LLM_URL}/chat/completions", timeout=config.TIMEOUT_MODELO_S, json={
+            "model": config.LLM_MODELO, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "hola /no_think"}]})
+        r.raise_for_status()
+        seg = time.perf_counter() - inicio
+        auditoria.registrar("calentamiento", latencia_s=round(seg, 2))
+        print(f"Modelo local listo (calentamiento {seg:.1f} s).")
+    except httpx.HTTPError as e:
+        auditoria.registrar("calentamiento", error=str(e)[:200])
+        print(f"⚠️  No respondió el modelo local en {config.LLM_URL}: {e}. Arranca OVMS (ver README).")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Chat de APRA")
     ap.add_argument("--hilo", default="demo", help="identificador de la conversación (thread_id)")
     ap.add_argument("--sincronizar", action="store_true",
                     help="reintenta en Google Sheets las OC aprobadas que quedaron pendientes")
     args = ap.parse_args()
+    preparar_localidad()
 
     # Dos conexiones al mismo archivo: una para la memoria de corto plazo (checkpointer)
     # y otra, en modo autocommit, para la de largo plazo (store). Compartir una sola
@@ -112,12 +157,13 @@ def main():
         return
 
     grafo = construir_grafo(checkpointer=SqliteSaver(conexion), store=store,
-                            registrar_externo=registrar_oc_en_sheets)
+                            registrar_externo=registrar_oc_en_sheets
+                            if config.SINCRONIZAR_SHEETS and os.getenv("ZAPIER_MCP_TOKEN") else None)
     cfg = {
         "configurable": {"thread_id": args.hilo},
         "recursion_limit": config.LIMITE_PASOS,
-        "tags": ["apra", "u4"],
-        "metadata": {"hilo": args.hilo, "version": "6", "guardrails": "on" if config.GUARDRAILS else "off", "modelo": config.MODELO_PRINCIPAL},
+        "tags": ["apra", "u5"],
+        "metadata": {"hilo": args.hilo, "version": "u5", "guardrails": "on" if config.GUARDRAILS else "off", "modelo": config.MODELO_PRINCIPAL},
     }
 
     previos = grafo.get_state(cfg).values.get("messages", [])

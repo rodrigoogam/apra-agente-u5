@@ -122,11 +122,22 @@ pregunta; el resto fue la carga. Consecuencia: antes de la demo se lanza una pre
 **Riesgo detectado:** OVMS arranca sin API key ("Authentication will be disabled"). 127.0.0.1 bloquea otras
 máquinas, pero cualquier proceso local puede llamar al modelo. Candidato a control (`--api_key_file`) en la matriz de riesgos.
 
+### Caso fallido: conversión local (y su ajuste)
+
+```
+optimum-cli export openvino --model Qwen3-1.7B --task text-generation-with-past --weight-format int4 Qwen3-1.7B-int4-ov
+```
+Entorno aparte (`conversion/.venv`): optimum-intel 2.4.1 · nncf 3.5.0 · openvino 2026.4.1 · torch 2.15.0 (CPU).
+Original Qwen3-1.7B: **4.06 GB** (safetensors BF16). Resultado: **falló** al escribir el IR intermedio
+(`RuntimeError: ios_base::badbit set: iostream stream error`, código de salida 1). Causa más probable: disco
+(≈ 2 GB libres después de instalar el entorno y descargar el original). **Ajuste:** se usa el modelo convertido por
+Intel con NNCF (`OpenVINO/Qwen3-4B-int4-ov`, model card) y se documenta el antes/después con sus tamaños publicados.
+Para repetirlo: ≥ 10 GB libres en disco, o convertir en la nube y descargar solo el IR INT4.
+
 ### Pendientes
 
 | Medición | Paso |
 |---|---|
-| Conversión local de Qwen3-1.7B con `optimum-cli` y tamaño antes/después | 2d |
 | Latencia con las herramientas de APRA (prompts de ~3–4k tokens) | 3 |
 | CPU contra UHD Graphics (GPU.0) e intento en RTX (GPU.1, no soportada) | 3 |
 | Acierto en los 15 casos: Gemini contra Qwen3-4B INT4 | 5 |
