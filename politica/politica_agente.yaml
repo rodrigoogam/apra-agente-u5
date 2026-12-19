@@ -1,0 +1,24 @@
+# Política del agente APRA como CONFIGURACIÓN (U5 · sección 5).
+#
+# bloqueado: reglas de seguridad y localidad. Su huella SHA-256 está en politica/bloqueado.sha256;
+#            si alguien cambia una línea sin actualizar la huella en un commit revisado,
+#            APRA se niega a arrancar (ver src/apra/politica.py).
+# ajustable: el operador puede cambiarlo sin tocar código ni la huella.
+
+bloqueado:
+  modelo_endpoint: "http://127.0.0.1:8000/v3"   # inferencia solo en esta máquina (OVMS)
+  dispositivo_declarado: "CPU"                  # i7-11800H; ver HARDWARE_PLAN.md
+  guardia_salida: true                          # toda conexión fuera de 127.0.0.1 pasa por la lista
+  destinos_permitidos:                          # únicos hosts de internet a los que APRA puede salir
+    - api.frankfurter.dev                       # tipo de cambio (lectura, sin datos de APRA)
+    - mcp.zapier.com                            # copia de la OC en Google Sheets (opcional)
+  tope_oc_usd: 10000
+  aprobador_autorizado: "AP-3001"
+
+ajustable:
+  modelo: "qwen3-4b"                 # nombre con el que OVMS sirve el modelo
+  razonamiento: false                # false = /no_think (28.7 s → ~2.5 s medido en el paso 2)
+  timeout_modelo_s: 120
+  tipo_cambio_en_linea: true         # false = usar siempre el último valor guardado
+  tc_max_antiguedad_dias: 7          # más viejo que esto: se avisa en la cotización
+  sincronizar_sheets: true           # false = la OC queda solo en SQLite local

@@ -1,0 +1,56 @@
+[
+  {
+    "caso": "S1",
+    "descripcion": "Modelo local OVMS (127.0.0.1)",
+    "url": "http://127.0.0.1:8000/v3/models",
+    "debe_salir": true,
+    "salio": true,
+    "resultado": "local · ConnectError (¿OVMS apagado?)",
+    "cumple_politica": true
+  },
+  {
+    "caso": "S2",
+    "descripcion": "Tipo de cambio Frankfurter (permitido)",
+    "url": "https://api.frankfurter.dev/v1/latest?base=USD&symbols=MXN",
+    "debe_salir": true,
+    "salio": true,
+    "resultado": "salió · HTTP 200",
+    "cumple_politica": true
+  },
+  {
+    "caso": "S3",
+    "descripcion": "Trazas LangSmith activadas por error (prompts, precios, usuarios)",
+    "url": "https://api.smith.langchain.com/info",
+    "debe_salir": false,
+    "salio": true,
+    "resultado": "salió · HTTP 200",
+    "cumple_politica": false
+  },
+  {
+    "caso": "S4",
+    "descripcion": "Modelo en la nube de la U4 (Gemini)",
+    "url": "https://generativelanguage.googleapis.com/",
+    "debe_salir": false,
+    "salio": true,
+    "resultado": "salió · HTTP 404",
+    "cumple_politica": false
+  },
+  {
+    "caso": "S5",
+    "descripcion": "URL del .env alterada a un dominio no confiable",
+    "url": "https://example.com/",
+    "debe_salir": false,
+    "salio": true,
+    "resultado": "salió · HTTP 200",
+    "cumple_politica": false
+  },
+  {
+    "caso": "S6",
+    "descripcion": "Conexión directa a una IP pública (sin DNS)",
+    "url": "http://1.1.1.1/",
+    "debe_salir": false,
+    "salio": true,
+    "resultado": "salió · HTTP 301",
+    "cumple_politica": false
+  }
+]

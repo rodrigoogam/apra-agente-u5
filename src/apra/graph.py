@@ -10,6 +10,8 @@ START → filtro_entrada ─┬─ inyección detectada (G3) ──────�
 from __future__ import annotations
 
 import json
+import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable, Literal, Optional, TypedDict
@@ -23,14 +25,19 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from apra import config
+from apra import auditoria, config
 from apra.guardrails import RESPUESTA_BLOQUEO, detectar_inyeccion, filtrar_datos_personales
 from apra.prompts import PROMPT_SISTEMA
-from apra.tools import HERRAMIENTAS_LECTURA, EntradaSolicitudOC, solicitar_oc
+from apra.tools import HERRAMIENTAS_LECTURA, EntradaSolicitudOC, solicitar_oc, validar_usuario
 
 HERRAMIENTAS_MODELO = HERRAMIENTAS_LECTURA + [solicitar_oc]  # lo que el modelo puede pedir
 NS_ORDENES = ("ordenes",)                                     # espacio del store: ("ordenes", codigo)
-NS_ALERTAS = ("alertas",)                                     # detección: intentos bloqueados por G3
+NS_ALERTAS = ("alertas",)
+PATRON_CODIGO = re.compile(r"\bAP-\d{4}\b", re.IGNORECASE)
+PATRON_OC = re.compile(r"\bOC-\d{2,}\b", re.IGNORECASE)
+RESPUESTA_OC_INEXISTENTE = ("Todavía no hay una orden de compra registrada para esta solicitud. "
+                            "Si quieres generarla, responde: «sí, genera la orden».")
+RESPUESTA_VACIA = "Perdón, no pude generar una respuesta. ¿Me lo repites, por favor?"                                     # detección: intentos bloqueados por G3
 
 
 # ---------------- Estado: solo lo necesario ----------------
@@ -41,16 +48,23 @@ class EstadoAPRA(TypedDict):
     oc_pendiente: Optional[dict]   # OC armada por código, esperando aprobación
 
 
-# ---------------- Modelo: Gemini con modelo de respaldo ----------------
+# ---------------- Modelo: local (OVMS) o Gemini (solo comparación) ----------------
 def crear_modelo():
-    from langchain_google_genai import ChatGoogleGenerativeAI
+    if config.LLM == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
 
-    def gemini(nombre):
-        return ChatGoogleGenerativeAI(model=nombre, temperature=0, max_retries=2)
+        def gemini(nombre):
+            return ChatGoogleGenerativeAI(model=nombre, temperature=0, max_retries=2)
 
-    principal = gemini(config.MODELO_PRINCIPAL).bind_tools(HERRAMIENTAS_MODELO)
-    respaldo = gemini(config.MODELO_RESPALDO).bind_tools(HERRAMIENTAS_MODELO)
-    return principal.with_fallbacks([respaldo])
+        principal = gemini(config.MODELO_PRINCIPAL).bind_tools(HERRAMIENTAS_MODELO)
+        respaldo = gemini(config.MODELO_RESPALDO).bind_tools(HERRAMIENTAS_MODELO)
+        return principal.with_fallbacks([respaldo])
+
+    # U5: Qwen3-4B INT4 servido por OVMS en 127.0.0.1 (API compatible con OpenAI)
+    from apra.modelo_local import ChatOVMS
+    return ChatOVMS(base_url=config.LLM_URL, api_key="no-se-usa-en-local", model=config.LLM_MODELO,
+                      temperature=0, timeout=config.TIMEOUT_MODELO_S, max_retries=1
+                      ).bind_tools(HERRAMIENTAS_MODELO)
 
 
 # ---------------- Utilidades ----------------
@@ -139,6 +153,15 @@ def construir_grafo(modelo=None, checkpointer=None, store: Optional[BaseStore] =
         ultimo = estado["messages"][-1]
         if not config.GUARDRAILS or not isinstance(ultimo, AIMessage) or not isinstance(ultimo.content, str):
             return {}
+        # G5 (U5) · anti-alucinación: el modelo no puede anunciar una OC que no existe en el store
+        mencionadas = {m.upper() for m in PATRON_OC.findall(ultimo.content)}
+        if mencionadas:
+            reales = {it.value.get("numero_oc") for it in store.search(NS_ORDENES, limit=10_000)}
+            inventadas = mencionadas - reales
+            if inventadas:
+                auditoria.registrar("guardrail", tipo="G5_oc_inexistente", oc=sorted(inventadas))
+                return {"messages": [AIMessage(content=RESPUESTA_OC_INEXISTENTE, id=ultimo.id,
+                                               response_metadata={"guardrail": "G5_oc_inexistente"})]}
         limpio, ocultados = filtrar_datos_personales(ultimo.content, estado.get("usuario"))
         if not ocultados:
             return {}
@@ -149,11 +172,64 @@ def construir_grafo(modelo=None, checkpointer=None, store: Optional[BaseStore] =
 
     # --- Nodo: el modelo decide ---
     def agente(estado: EstadoAPRA) -> dict:
+        cambios, nota = {}, ""
+        usuario = estado.get("usuario")
+        ultimo = estado["messages"][-1]
+        # U5: la identidad la valida el CÓDIGO, no el modelo (Qwen3-4B decía "usuario válido" sin llamar la herramienta)
+        if config.VALIDACION_EN_CODIGO and not usuario and isinstance(ultimo, HumanMessage):
+            hallado = PATRON_CODIGO.search(str(ultimo.content))
+            if hallado:
+                codigo = hallado.group(0).upper()
+                dato = validar_usuario.func(codigo, estado)
+                auditoria.registrar("validacion_en_codigo", codigo=codigo, valido=bool(dato.get("valido")))
+                if dato.get("valido"):
+                    usuario = cambios["usuario"] = dato
+                else:
+                    nota = (f"\nEl sistema ya validó el código {codigo}: NO es válido ({dato.get('mensaje')}). "
+                            "Díselo al usuario y ofrece solo información general.")
         contexto = PROMPT_SISTEMA
-        if estado.get("usuario"):
-            u = estado["usuario"]
-            contexto += f"\nUsuario ya validado en esta conversación: {u['nombre']} ({u['codigo']})."
-        return {"messages": [modelo.invoke([SystemMessage(contexto)] + estado["messages"])]}
+        if usuario:
+            contexto += (f"\nUsuario ya validado por el sistema en esta conversación: {usuario['nombre']} "
+                         f"({usuario['codigo']}). No vuelvas a validarlo.")
+        contexto += nota
+        historial = list(estado["messages"])
+        if config.LLM == "local" and not config.RAZONAMIENTO:
+            # Qwen3 respeta /no_think en el ÚLTIMO mensaje del usuario (en el de sistema seguía razonando:
+            # 269–364 tokens de salida para ~60 visibles, medido en el log de auditoría)
+            for i in range(len(historial) - 1, -1, -1):
+                if isinstance(historial[i], HumanMessage):
+                    historial[i] = HumanMessage(content=f"{historial[i].content} /no_think")
+                    break
+        mensajes = [SystemMessage(contexto)] + historial
+        inicio = time.perf_counter()
+        respuesta = modelo.invoke(mensajes)
+        reintento = False
+        if not getattr(respuesta, "tool_calls", None) and not str(respuesta.content).strip():
+            try:   # diagnóstico: guardar la respuesta cruda vacía
+                (config.RAIZ / "logs").mkdir(exist_ok=True)
+                (config.RAIZ / "logs" / "respuesta_vacia.json").write_text(json.dumps({
+                    "content": respuesta.content, "additional_kwargs": respuesta.additional_kwargs,
+                    "response_metadata": respuesta.response_metadata,
+                    "invalid_tool_calls": getattr(respuesta, "invalid_tool_calls", None),
+                    "ultimo_mensaje_enviado": str(mensajes[-1].content)[-300:]},
+                    ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+            reintento = True                     # respuesta vacía: se reintenta una vez
+            respuesta = modelo.invoke(mensajes)
+            if not getattr(respuesta, "tool_calls", None) and not str(respuesta.content).strip():
+                respuesta = AIMessage(content=RESPUESTA_VACIA)
+        uso = getattr(respuesta, "usage_metadata", None) or {}
+        if not uso:   # respaldo: token_usage de la respuesta de OVMS
+            tu = (getattr(respuesta, "response_metadata", None) or {}).get("token_usage") or {}
+            uso = {"input_tokens": tu.get("prompt_tokens"), "output_tokens": tu.get("completion_tokens")}
+        auditoria.registrar("respuesta_modelo", modelo=config.MODELO_PRINCIPAL, endpoint=config.LLM_URL
+                            if config.LLM == "local" else "nube", latencia_s=round(time.perf_counter() - inicio, 2),
+                            tokens_entrada=uso.get("input_tokens"), tokens_salida=uso.get("output_tokens"),
+                            herramientas=[tc["name"] for tc in (getattr(respuesta, "tool_calls", None) or [])],
+                            reintento_vacia=reintento,
+                            rescatado=bool(getattr(respuesta, "additional_kwargs", {}).get("rescatado_de_reasoning")))
+        return {"messages": [respuesta], **cambios}
 
     # --- Enrutamiento después del agente ---
     def enrutar_agente(estado: EstadoAPRA) -> Literal["herramientas", "revisar_oc", "filtro_salida"]:
@@ -268,7 +344,12 @@ def construir_grafo(modelo=None, checkpointer=None, store: Optional[BaseStore] =
         elif not decision.get("aprobado"):
             motivo = decision.get("comentario") or "el Jefe de Compras la rechazó."
         else:
+            auditoria.registrar("aprobacion_oc", decision="aprobada", aprobador=aprobador,
+                                solicitante=oc["codigo_solicitante"], total_usd=oc["total_usd"])
             return {"oc_pendiente": {**oc, "aprobado_por": aprobador}}
+
+        auditoria.registrar("aprobacion_oc", decision="rechazada", aprobador=aprobador or None,
+                            solicitante=oc["codigo_solicitante"], motivo=motivo)
 
         return {"messages": [_respuesta_oc(f"RECHAZADA: {motivo}", oc["tool_call_id"])],
                 "oc_pendiente": None}
@@ -290,6 +371,9 @@ def construir_grafo(modelo=None, checkpointer=None, store: Optional[BaseStore] =
         externo = _registrar_afuera(registrar_externo, registro)   # 2) después el servicio externo
         registro["sheets"] = "sincronizada" if externo.get("ok") else f"pendiente: {externo.get('motivo')}"
         store.put(clave, numero, registro)
+        auditoria.registrar("oc_registrada", numero_oc=numero, refaccion=oc["refaccion"], proveedor=oc["proveedor"],
+                            total_usd=oc["total_usd"], aprobado_por=oc["aprobado_por"], sqlite="ok",
+                            sheets=registro["sheets"])
 
         texto = (f"APROBADA: {numero} · {oc['cantidad']} × {oc['refaccion']} con {oc['proveedor']} · "
                  f"total {oc['total_usd']:,.2f} USD · prioridad {oc['prioridad']} · "

@@ -19,3 +19,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# U5: log de auditoría local (puede contener datos de operación)
+logs/
+dist/

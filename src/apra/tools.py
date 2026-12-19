@@ -10,8 +10,10 @@ junto con el grafo, detrás de la aprobación humana.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 
 import httpx
@@ -19,7 +21,8 @@ from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, Field
 
-from apra import config
+from apra import auditoria, config
+from apra.guardia_salida import es_bloqueo
 from apra.datos import cargar_csv
 from apra.matriz import EntradaMatriz, calcular_matriz
 
@@ -35,6 +38,8 @@ TC_MIN, TC_MAX = 15.0, 25.0  # guardrail: rango razonable MXN por USD
 
 def obtener_tipo_cambio() -> Optional[float]:
     """Consulta MXN por USD. Regresa None si la API falla o el valor es absurdo."""
+    if not config.TC_EN_LINEA:
+        return None
     for intento in range(1, REINTENTOS + 1):
         try:
             r = httpx.get(
@@ -46,6 +51,8 @@ def obtener_tipo_cambio() -> Optional[float]:
             tc = float(r.json()["rates"]["MXN"])
         except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
             log.warning("Frankfurter falló (intento %d/%d): %s", intento, REINTENTOS, e)
+            if es_bloqueo(e):                    # la guardia de salida lo bloqueó: reintentar no sirve
+                return None
             if intento < REINTENTOS:
                 time.sleep(ESPERA_S)
             continue
@@ -56,6 +63,44 @@ def obtener_tipo_cambio() -> Optional[float]:
         log.warning("Tipo de cambio fuera de rango (%.4f); se descarta.", tc)
         return None
     return None
+
+
+def _guardar_tc(tc: float) -> None:
+    try:
+        config.RUTA_TC_GUARDADO.write_text(json.dumps({
+            "mxn_por_usd": tc, "fecha": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "fuente": "api.frankfurter.dev"}, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        log.warning("No se pudo guardar el tipo de cambio: %s", e)
+
+
+def _leer_tc_guardado() -> Optional[dict]:
+    try:
+        dato = json.loads(config.RUTA_TC_GUARDADO.read_text(encoding="utf-8"))
+        tc = float(dato["mxn_por_usd"])
+        return dato if TC_MIN <= tc <= TC_MAX else None
+    except (OSError, KeyError, ValueError, TypeError):
+        return None
+
+
+def tipo_cambio_local_first() -> tuple[Optional[float], dict]:
+    """Primero en línea; sin red, el último valor guardado (offline-capable). Regresa (tc, info)."""
+    tc = obtener_tipo_cambio()
+    if tc is not None:
+        _guardar_tc(tc)
+        info = {"fuente": "en_linea"}
+    elif config.TC_RESPALDO and (dato := _leer_tc_guardado()):
+        tc = float(dato["mxn_por_usd"])
+        fecha = datetime.fromisoformat(dato["fecha"])
+        dias = (datetime.now(timezone.utc) - fecha).days
+        info = {"fuente": "guardado", "fecha": dato["fecha"][:10], "dias": dias,
+                "aviso": (f"Sin conexión al servicio de tipo de cambio: se usó el último valor guardado "
+                          f"({tc:.4f} MXN/USD del {dato['fecha'][:10]}).")
+                         + (f" Tiene {dias} días: confirmar con Compras." if dias > config.TC_MAX_DIAS else "")}
+    else:
+        info = {"fuente": "ninguna"}
+    auditoria.registrar("tipo_cambio", valor=tc, **{k: v for k, v in info.items() if k != "aviso"})
+    return tc, info
 
 
 # ---------------- Esquemas de entrada ----------------
@@ -129,14 +174,17 @@ def consultar_politica(tema: str) -> str:
 def cotizar_refaccion(refaccion: str, cantidad: int) -> dict:
     """Cotiza una refacción con los proveedores del padrón y recomienda uno.
 
-    Consulta el tipo de cambio real (API Frankfurter), convierte precios en MXN
+    Consulta el tipo de cambio (API Frankfurter; sin red usa el último guardado), convierte precios en MXN
     a USD y calcula la matriz 40 % precio / 35 % entrega / 25 % confiabilidad.
     Úsala solo con un usuario ya validado. Copia la tabla tal cual: NO recalcules.
     Si la respuesta trae la clave "resultado", es un aviso: díselo al usuario
     y no ofrezcas generar la orden de compra.
     """
-    tc = obtener_tipo_cambio()
-    return calcular_matriz(refaccion, cantidad, cargar_csv("proveedores"), tc)
+    tc, info = tipo_cambio_local_first()
+    resultado = calcular_matriz(refaccion, cantidad, cargar_csv("proveedores"), tc)
+    if info.get("aviso") and isinstance(resultado, dict):
+        resultado["aviso_tipo_cambio"] = info["aviso"]
+    return resultado
 
 
 HERRAMIENTAS_LECTURA = [validar_usuario, consultar_politica, cotizar_refaccion]
