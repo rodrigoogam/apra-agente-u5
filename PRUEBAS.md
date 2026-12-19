@@ -11,7 +11,7 @@ Máquina: i7-11800H (CPU) · 15.6 GB · Windows 11 · OVMS 2026.4.1 · `OpenVINO
 | Comportamiento | Flujo completo: cotizar → solicitar → aprobación humana → OC | `python main.py` | OC-0001 aprobada por AP-3001; Sheets pendiente | log `oc_registrada` |
 | **Localidad** | Puertos expuestos | `netstat -ano \| Select-String ":8000"` | `127.0.0.1:8000 LISTENING`; gRPC no se inicia | captura |
 | Localidad | Guardia de salida, mismos 6 casos antes/después | `python probar_guardia.py --antes/--despues/--tabla` | **antes 2/6 → después 6/6** cumplen la política | `docs/guardia_*.json` |
-| Localidad | Tarea principal con Wi-Fi y puente de red apagados | mismo caso de la demo | (completar) TC `fuente=guardado`, OC en SQLite, `sheets` pendiente | log + captura |
+| Localidad | Tarea principal con Wi-Fi y puente de red apagados | mismo caso de la demo | ✔ OC-0002 aprobada sin red: TC `fuente=guardado` (19.9888, 0 días), `sqlite: ok`, `sheets: pendiente` | log + captura |
 | Localidad | Política bloqueada alterada | `test_politica_alterada_no_arranca` | APRA no arranca | pytest |
 | **Hardware** | Dispositivos que ve OpenVINO | `python perfil_maquina.py` | CPU, GPU.0 (UHD), GPU.1 (RTX 3050 detectada, no soportada) | `docs/perfil_maquina.json` |
 | Hardware | RAM de OVMS cargado | `Get-Process ovms` | 3.42 GB en uso · 4.35 pico · 4.62 privada (estimado ≈ 5.5) | HARDWARE_PLAN §7 |

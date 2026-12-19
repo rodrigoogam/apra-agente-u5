@@ -8,6 +8,7 @@ Uso:  python main.py               (conversación "demo")
 Escribe 'salir' para terminar.
 """
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -53,6 +54,11 @@ def ejecutar(grafo, entrada, cfg):
                         print(f"   ⚠️  {m.name}: entrada rechazada por el esquema")
                     elif isinstance(m, ToolMessage) and m.name == "solicitar_oc":
                         print(f"   🧾 {texto(m)}")
+                    elif isinstance(m, ToolMessage) and m.name == "cotizar_refaccion" and "aviso_tipo_cambio" in texto(m):
+                        try:
+                            print(f"   📡 {json.loads(texto(m))['aviso_tipo_cambio']}")
+                        except (ValueError, KeyError, TypeError):
+                            print("   📡 Sin conexión: se usó el último tipo de cambio guardado.")
                     elif isinstance(m, AIMessage):
                         print(f"\nAPRA: {texto(m).strip()}\n")
     except GraphRecursionError:

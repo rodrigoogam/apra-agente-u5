@@ -51,7 +51,7 @@ def obtener_tipo_cambio() -> Optional[float]:
             tc = float(r.json()["rates"]["MXN"])
         except (httpx.HTTPError, KeyError, ValueError, TypeError) as e:
             log.warning("Frankfurter falló (intento %d/%d): %s", intento, REINTENTOS, e)
-            if es_bloqueo(e):                    # la guardia de salida lo bloqueó: reintentar no sirve
+            if es_bloqueo(e) or _sin_dns(e):      # guardia o sin red (DNS falla): reintentar no sirve
                 return None
             if intento < REINTENTOS:
                 time.sleep(ESPERA_S)
@@ -63,6 +63,16 @@ def obtener_tipo_cambio() -> Optional[float]:
         log.warning("Tipo de cambio fuera de rango (%.4f); se descarta.", tc)
         return None
     return None
+
+
+def _sin_dns(error: BaseException) -> bool:
+    """True si la causa es que no se pudo resolver el nombre (sin red)."""
+    import socket
+    while error is not None:
+        if isinstance(error, socket.gaierror) or "getaddrinfo failed" in str(error):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def _guardar_tc(tc: float) -> None:
