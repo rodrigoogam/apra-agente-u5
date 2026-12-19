@@ -49,7 +49,9 @@ flowchart LR
 
 ## 4. Modelo, precisión y runtime
 
-- **Modelo:** Qwen3-4B (model card en Hugging Face). Es el más pequeño de la lista que la documentación de OVMS
+- **Modelo:** Qwen3-4B, usado en la versión ya convertida por Intel `OpenVINO/Qwen3-4B-int4-ov` (model card en
+  Hugging Face). Convertirlo localmente no cabía: 10.4 GB libres en disco contra ~13 GB necesarios, más la RAM justa.
+  La conversión con `optimum-cli` se demuestra en local con Qwen3-1.7B (modelo de respaldo). Es el más pequeño de la lista que la documentación de OVMS
   marca como compatible con llamadas a herramientas (`--tool_parser hermes3`). APRA no le pide cálculos al
   modelo (el código calcula), así que un modelo pequeño debería bastar. *Hipótesis a comprobar en el paso 5.*
 - **Precisión:** pesos INT4 (compresión NNCF vía `optimum-cli`). INT8 se descarta por memoria (≈ el doble).
@@ -57,7 +59,11 @@ flowchart LR
   así LangGraph solo cambia el cliente del modelo, y el puerto se puede auditar con `netstat`.
   Escucha solo en `127.0.0.1`.
 - **Dispositivo:** CPU. La UHD Graphics se prueba como comparación de latencia.
-- **Modo de razonamiento de Qwen3:** se planea desactivarlo para bajar la latencia *(decisión del paso 3)*.
+- **Modo de razonamiento de Qwen3:** **desactivado** (`/no_think`). Medido con la misma pregunta: 28.7 s y 360 tokens
+  con razonamiento, contra ~2–3 s y ~30 tokens sin él, con una respuesta equivalente. El razonamiento además sale en
+  inglés en `reasoning_content`; OVMS lo separa de la respuesta (`reasoning_parser: qwen3`).
+- **Instalación sin privilegios:** OVMS en `%USERPROFILE%\ovms` y modelos en `%USERPROFILE%\models`, fuera del repo
+  (escribir en `C:\` pedía administrador; el agente no necesita esos derechos).
 
 ## 5. Estimación de memoria
 
@@ -88,11 +94,39 @@ Arquitectura de Qwen3-4B: 36 capas · 8 cabezas KV · 128 dimensiones por cabeza
 4. **Opción en la nube para inferencia:** el mismo OVMS en una VM con CPU Intel Xeon. APRA pasaría a **híbrido**
    y los precios y proveedores saldrían de la máquina; solo se aceptaría con un contrato de tratamiento de datos.
 
-## 7. Mediciones pendientes
+## 7. Mediciones (paso 2, 18 dic 2026)
+
+OVMS 2026.4.1 (OpenVINO 2026.4.1) · `OpenVINO/Qwen3-4B-int4-ov` · CPU · `--cache_size 2` · `127.0.0.1:8000`.
+
+| Medición | Resultado | Contra lo estimado |
+|---|---|---|
+| Tamaño del modelo INT4 en disco | 2.13 GiB (archivo principal 2.26 GB) | ≈ 2.5 estimado ✔ |
+| Tamaño original (BF16, Hugging Face) | *captura S2-03* | ≈ 8 estimado |
+| Red | REST en `127.0.0.1:8000`; gRPC no se inicia (sin `--port`) | ✔ |
+| RAM de OVMS antes de la primera pregunta | 0.46 GB (los pesos se leen del disco al usarse: mmap) | — |
+| RAM de OVMS después de usarlo / pico / privada | 3.42 / 4.35 / 4.62 GB | ≈ 5.5 estimado (pesos + caché + runtime) ✔ |
+| Uso de la caché KV en una pregunta corta | 0.3 % de 2.0 GB (estática) | — |
+| Latencia en frío (1.ª pregunta, `/no_think`) | 9.12 s · 27 tokens | — |
+| Latencia en caliente (3 repeticiones, `/no_think`) | 2.18 / 2.90 / 3.14 s · 27–33 tokens → **≈ 11 tokens/s** | — |
+| Latencia con razonamiento (misma pregunta) | 28.71 s · 360 tokens | — |
+
+**Hipótesis 1 (arranque en frío):** "la primera pregunta es lenta por la carga de pesos desde disco; las siguientes
+tardarán 1–3 s". **Se cumplió:** 9.1 s → 2.2–3.1 s. El log de OVMS muestra solo ~1.3 s de generación en la primera
+pregunta; el resto fue la carga. Consecuencia: antes de la demo se lanza una pregunta de calentamiento, y se dice.
+
+**Hipótesis 2 (modo de razonamiento):** "desactivarlo baja la latencia sin perder calidad en preguntas simples".
+**Se cumplió:** ~10× menos tiempo con una respuesta equivalente. Queda por comprobar en las llamadas a herramientas (paso 5).
+
+**Memoria total esperada para la demo:** OVMS ~4.6 GB + agente ~0.5 GB ≈ 5.1 GB, dentro de los ~11 GB liberables.
+
+**Riesgo detectado:** OVMS arranca sin API key ("Authentication will be disabled"). 127.0.0.1 bloquea otras
+máquinas, pero cualquier proceso local puede llamar al modelo. Candidato a control (`--api_key_file`) en la matriz de riesgos.
+
+### Pendientes
 
 | Medición | Paso |
 |---|---|
-| Tamaño del modelo antes/después de comprimir | 2 |
-| RAM pico de OVMS con el modelo cargado | 2 |
-| Latencia por respuesta y tokens/s (CPU vs UHD Graphics) | 3 |
-| Acierto en los 15 casos: Gemini vs Qwen3-4B INT4 | 5 |
+| Conversión local de Qwen3-1.7B con `optimum-cli` y tamaño antes/después | 2d |
+| Latencia con las herramientas de APRA (prompts de ~3–4k tokens) | 3 |
+| CPU contra UHD Graphics (GPU.0) e intento en RTX (GPU.1, no soportada) | 3 |
+| Acierto en los 15 casos: Gemini contra Qwen3-4B INT4 | 5 |
